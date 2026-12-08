@@ -9,7 +9,9 @@ this document are to be interpreted as described in
 
 ## 1. Overview
 
-- One endpoint: `POST /send`.
+- One endpoint to send: `POST /send`.
+- Two read-only endpoints to discover what can be sent: `GET /channels` and
+  `GET /templates`.
 - One header with meaning: `Authorization: Bearer <token>`.
 - One JSON body that describes the recipient, the channel, and the content.
 - Any kind of recipient: a phone number, an email address, or whatever else the
@@ -18,18 +20,22 @@ this document are to be interpreted as described in
 Everything about the message lives in the body. Switching channel means changing
 the value of one field (`format`), not calling a different endpoint.
 
-## 2. Endpoint
+## 2. Endpoints
 
-```
-POST /send
-```
+| Method | Path         | Purpose |
+|--------|--------------|---------|
+| `POST` | `/send`      | Send one message to one recipient. |
+| `GET`  | `/channels`  | List the channels available to the caller (see [8.1](#81-get-channels)). |
+| `GET`  | `/templates` | List the templates available to the caller (see [8.2](#82-get-templates)). |
 
-A server implementing this standard MUST expose the `/send` path and MUST accept
-the `POST` method on it. Each request sends exactly one message to one recipient.
+A server implementing this standard MUST expose all three paths with the methods
+above. Sections 4 to 7 describe `POST /send`; section 8 describes the two
+discovery endpoints.
 
 ## 3. Authentication
 
-Requests are authenticated with a bearer token:
+Every endpoint in this standard is authenticated the same way, with a bearer
+token:
 
 ```
 Authorization: Bearer <token>
@@ -38,7 +44,8 @@ Authorization: Bearer <token>
 - The `Authorization` header is the **only** header that carries meaning in this
   standard.
 - A server MUST NOT require any other custom header. The channel, the account,
-  the template, and every other option are always sent in the body.
+  the template, and every other option are always sent in the body of
+  `POST /send`, or in the query string of the `GET` endpoints.
 - The token identifies the caller. How tokens are issued and which sender
   identity (phone number, WhatsApp account, etc.) a token maps to is defined by
   the server.
@@ -46,12 +53,12 @@ Authorization: Bearer <token>
   `401` (see [Errors](#72-errors)).
 
 `Content-Type: application/json` is transport metadata, not part of the message.
-Clients SHOULD send it; servers MUST parse the body as JSON whether or not it is
-present.
+Clients SHOULD send it on `POST /send`; servers MUST parse the body as JSON
+whether or not it is present.
 
 ## 4. Request body
 
-The body MUST be a single JSON object encoded in UTF-8.
+The body of `POST /send` MUST be a single JSON object encoded in UTF-8.
 
 | Field      | Type   | Required          | Description |
 |------------|--------|-------------------|-------------|
@@ -115,8 +122,11 @@ channel.
 
 The list is open: a server MAY support additional values (for example
 `telegram` or `push`), and is not required to support every value above. Values
-MUST be lowercase. A server MUST reject a value it does
-not support with `unsupported_format`.
+MUST be lowercase. A server MUST reject a value it does not support with
+`unsupported_format`.
+
+The values a server actually supports are listed by
+[`GET /channels`](#81-get-channels).
 
 ### 4.3 `text` and `template`
 
@@ -238,6 +248,8 @@ independently on different channels.
   rendering the text itself.
 - A template name that does not exist for the given `format` MUST be rejected
   with `template_not_found`.
+- The templates a caller can use are listed by
+  [`GET /templates`](#82-get-templates).
 
 ## 7. Responses
 
@@ -245,7 +257,7 @@ Every response body is a JSON object.
 
 ### 7.1 Success
 
-A server that accepts a message MUST answer `202 Accepted`:
+A server that accepts a message MUST answer `POST /send` with `202 Accepted`:
 
 ```json
 {
@@ -264,7 +276,8 @@ guarantee that the message reached the recipient.
 
 ### 7.2 Errors
 
-A rejected request is answered with a `4xx` or `5xx` status and this body:
+A rejected request, on any endpoint, is answered with a `4xx` or `5xx` status
+and this body:
 
 ```json
 {
@@ -296,9 +309,112 @@ A server MAY define additional error codes. Clients MUST treat an unknown code
 according to its HTTP status class (`4xx`: do not retry unchanged; `5xx`: may
 retry).
 
-## 8. Examples
+## 8. Discovery
 
-### 8.1 Text message over SMS
+Two read-only endpoints let a client find out what it can send before calling
+`POST /send`. Both use the same bearer token, take no request body, and answer
+`200 OK` with a JSON object.
+
+- The results are scoped to the token: they list what **this caller** can use.
+- The lists are complete. v1 has no pagination: the server MUST return every
+  item in a single response.
+- The lists MUST agree with `POST /send`: anything listed MUST be accepted
+  there, and anything not listed MUST be rejected there with
+  `unsupported_format` or `template_not_found`.
+
+### 8.1 `GET /channels`
+
+Lists the channels available to the caller.
+
+```
+GET /channels
+```
+
+Response, `200 OK`:
+
+```json
+{
+    "channels": [
+        {
+            "format": "sms",
+            "name": "SMS"
+        },
+        {
+            "format": "whatsapp",
+            "name": "WhatsApp"
+        },
+        {
+            "format": "email",
+            "name": "Email"
+        }
+    ]
+}
+```
+
+| Field               | Type   | Description |
+|---------------------|--------|-------------|
+| `channels`          | array  | One object per available channel. Empty when the caller has none. |
+| `channels[].format` | string | The exact value to send in the `format` field of `POST /send`. |
+| `channels[].name`   | string | Human-readable name of the channel, for display only. |
+
+### 8.2 `GET /templates`
+
+Lists the templates available to the caller.
+
+```
+GET /templates
+GET /templates?format=whatsapp
+```
+
+| Query parameter | Required | Description |
+|-----------------|----------|-------------|
+| `format`        | no       | Return only the templates registered for this channel. Without it, templates of every channel are returned. |
+
+Response, `200 OK`:
+
+```json
+{
+    "templates": [
+        {
+            "name": "confirm-number",
+            "format": "whatsapp",
+            "text": "Hello {{1}} please confirm the code {{2}} on the platform",
+            "vars": ["1", "2"]
+        },
+        {
+            "name": "confirm-number",
+            "format": "email",
+            "text": "Hello {{1}}, your confirmation code is {{2}}",
+            "vars": ["1", "2"]
+        },
+        {
+            "name": "welcome",
+            "format": "sms",
+            "text": "Welcome to the platform, {{name}}!",
+            "vars": ["name"]
+        }
+    ]
+}
+```
+
+| Field                | Type             | Description |
+|----------------------|------------------|-------------|
+| `templates`          | array            | One object per available template. Empty when there is none. |
+| `templates[].name`   | string           | The exact value to send in the `template` field of `POST /send`. |
+| `templates[].format` | string           | The channel the template is registered for. |
+| `templates[].vars`   | array of strings | The placeholder keys the template uses. Every one of them MUST be supplied in `vars` when sending. Empty when the template has no placeholders. |
+| `templates[].text`   | string           | The template content, with its placeholders unresolved. Optional: a server MAY omit it when the content is not available to it. |
+
+- A template is identified by the pair (`format`, `name`). The same `name` on two
+  channels appears as two separate entries.
+- A `format` filter that matches no template returns an empty `templates` array,
+  not an error.
+- A `format` filter with a value the server does not support MUST be rejected
+  with `unsupported_format`.
+
+## 9. Examples
+
+### 9.1 Text message over SMS
 
 ```bash
 curl -X POST https://api.example.com/send \
@@ -315,7 +431,7 @@ curl -X POST https://api.example.com/send \
 }'
 ```
 
-### 8.2 Template message over WhatsApp
+### 9.2 Template message over WhatsApp
 
 ```bash
 curl -X POST https://api.example.com/send \
@@ -332,9 +448,9 @@ curl -X POST https://api.example.com/send \
 }'
 ```
 
-### 8.3 Template message over email
+### 9.3 Template message over email
 
-Only `to` and `format` change; the rest of the body is the same as in 8.2.
+Only `to` and `format` change; the rest of the body is the same as in 9.2.
 
 ```bash
 curl -X POST https://api.example.com/send \
@@ -351,7 +467,7 @@ curl -X POST https://api.example.com/send \
 }'
 ```
 
-### 8.4 Rejected request
+### 9.4 Rejected request
 
 Request with a placeholder that has no value:
 
@@ -377,10 +493,22 @@ Response, `422 Unprocessable Content`:
 }
 ```
 
-## 9. Versioning and extensibility
+### 9.5 Listing channels and templates
 
-- **New channels** are added as new values of `format`. No new endpoint or
-  header is introduced.
+```bash
+curl https://api.example.com/channels \
+  -H "Authorization: Bearer $OMNI_TOKEN"
+```
+
+```bash
+curl "https://api.example.com/templates?format=whatsapp" \
+  -H "Authorization: Bearer $OMNI_TOKEN"
+```
+
+## 10. Versioning and extensibility
+
+- **New channels** are added as new values of `format` and show up in
+  `GET /channels`. No new endpoint or header is introduced.
 - **New optional fields** MAY be added to the request or response in a later
   revision of v1. Servers ignore unknown request fields
   ([4.4](#44-unknown-fields)); clients MUST ignore unknown response fields.
