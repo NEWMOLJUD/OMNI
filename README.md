@@ -1,4 +1,4 @@
-# OMNI Send Standard — v0.0.1
+# OMNI Send Standard — v0.1.0
 
 A unified standard for sending messages over any channel (SMS, WhatsApp, email,
 and others) through a single HTTP endpoint and a single JSON body.
@@ -20,14 +20,14 @@ this document are to be interpreted as described in
   channel uses.
 
 Everything about the message lives in the body. Switching channel means changing
-the value of one field (`format`), not calling a different endpoint.
+the value of one field (`channel`), not calling a different endpoint.
 
 ## 2. Endpoints
 
 | Method | Path         | Purpose |
 |--------|--------------|---------|
 | `POST` | `/send`      | Send one message to one recipient. |
-| `GET`  | `/channels`  | List the channels available to the caller (see [8.1](#81-get-channels)). |
+| `GET`  | `/channels`  | List the channels available to the caller and the version of this standard the server implements (see [8.1](#81-get-channels)). |
 | `GET`  | `/templates` | List the templates available to the caller (see [8.2](#82-get-templates)). |
 
 A server implementing this standard MUST expose all three paths with the methods
@@ -43,14 +43,16 @@ token:
 Authorization: Bearer <token>
 ```
 
+- A server MUST serve every endpoint over HTTPS and MUST NOT accept a token over
+  plain HTTP.
 - The `Authorization` header is the **only** header that carries meaning in this
   standard.
-- A server MUST NOT require any other custom header. The channel, the account,
-  the template, and every other option are always sent in the body of
-  `POST /send`, or in the query string of the `GET` endpoints.
+- A server MUST NOT require any other custom header. The channel, the template,
+  and every other option are always sent in the body of `POST /send`, or in the
+  query string of the `GET` endpoints.
 - The token identifies the caller. How tokens are issued and which sender
-  identity (phone number, WhatsApp account, etc.) a token maps to is defined by
-  the server.
+  identity (phone number, WhatsApp account, email address, etc.) a token maps to
+  is defined by the server.
 - A request with a missing, malformed, or invalid token MUST be rejected with
   `401` (see [Errors](#72-errors)).
 
@@ -62,13 +64,16 @@ whether or not it is present.
 
 The body of `POST /send` MUST be a single JSON object encoded in UTF-8.
 
-| Field      | Type   | Required          | Description |
-|------------|--------|-------------------|-------------|
-| `to`       | string | yes               | Recipient address. Its shape depends on the channel: a phone number, an email address, or any other identifier the channel uses. |
-| `format`   | string | yes               | Delivery channel, in lowercase (for example `"sms"`, `"whatsapp"`, `"email"`). |
-| `text`     | string | exactly one of `text` / `template` | Literal message content. May contain placeholders. |
-| `template` | string | exactly one of `text` / `template` | Name of a template previously registered for the channel. |
-| `vars`     | object | no                | Values for the placeholders: a map of string keys to string values. |
+| Field             | Type   | Required          | Description |
+|-------------------|--------|-------------------|-------------|
+| `to`              | string | yes               | Recipient address. Its shape depends on the channel: a phone number, an email address, or any other identifier the channel uses. |
+| `channel`         | string | yes               | Delivery channel, in lowercase (for example `"sms"`, `"whatsapp"`, `"email"`). |
+| `text`            | string | exactly one of `text` / `template` | Literal message content, as plain text. May contain placeholders. |
+| `template`        | string | exactly one of `text` / `template` | Name of a template previously registered for the channel. |
+| `subject`         | string | with `text` on `email` | Subject line of an email sent with `text` (see [4.4](#44-subject)). |
+| `language`        | string | no                | Language of the template, when the template exists in more than one (see [4.5](#45-language)). |
+| `vars`            | object | no                | Values for the placeholders: a map of string keys to string values. |
+| `idempotency_key` | string | no                | Key that makes the request safe to send again (see [4.6](#46-idempotency_key)). |
 
 Every request carries either a `text` or a `template`: always one of them, never
 both, never neither (see [4.3](#43-text-and-template)).
@@ -77,32 +82,34 @@ both, never neither (see [4.3](#43-text-and-template)).
 
 `to` identifies the recipient. This standard does not restrict it to one kind of
 address: it can be a phone number, an email address, a username, a chat ID, or
-anything else a channel uses to reach someone. The value of `format` decides how
-`to` is interpreted.
+anything else a channel uses to reach someone. The value of `channel` decides
+how `to` is interpreted.
 
-| `format`   | `to` is                     | Example                 |
-|------------|-----------------------------|-------------------------|
-| `sms`      | a phone number              | `"11983331701"`         |
-| `whatsapp` | a phone number              | `"11983331701"`         |
-| `email`    | an email address            | `"mateus@example.com"`  |
-| other      | whatever the channel defines | `"@mateus"`, `"84512"` |
+| `channel`  | `to` is                      | Example                  |
+|------------|------------------------------|--------------------------|
+| `sms`      | a phone number               | `"+5511983331701"`       |
+| `whatsapp` | a phone number               | `"+5511983331701"`       |
+| `email`    | an email address             | `"mateus@example.com"`   |
+| other      | whatever the channel defines | `"@mateus"`, `"84512"`   |
 
 Rules that apply to every channel:
 
 - `to` is always a non-empty JSON string, never a number, even when it contains
   only digits.
-- The server MUST validate `to` against the channel given in `format` and reject
-  a value that channel cannot deliver to with `invalid_recipient`.
+- The server MUST validate `to` against the channel given in `channel` and
+  reject a value that channel cannot deliver to with `invalid_recipient`.
 - Each request has exactly one recipient. To reach several recipients, send one
   request per recipient.
 
 Rules for phone-based channels (`sms`, `whatsapp`):
 
-- `to` MUST contain digits only: no `+`, spaces, dashes, or parentheses.
-- Clients SHOULD send the full international number (E.164 without the leading
-  `+`, for example `"5511983331701"`).
-- A server MAY accept national numbers (for example `"11983331701"`) and apply a
-  default country code. A server that does so MUST document which one.
+- `to` MUST be a full international number in
+  [E.164](https://www.itu.int/rec/T-REC-E.164) form: a leading `+`, the country
+  code, and the national number, digits only after the `+` (for example
+  `"+5511983331701"`). No spaces, dashes, or parentheses.
+- A server MUST reject any other shape with `invalid_recipient`. In particular
+  it MUST NOT accept a national number and guess the country code: the same
+  request has to reach the same recipient on every server.
 
 Rules for `email`:
 
@@ -112,9 +119,9 @@ Rules for `email`:
 A server that adds a channel MUST document the shape of `to` it expects for that
 channel.
 
-### 4.2 `format`
+### 4.2 `channel`
 
-`format` selects the channel the message is delivered through.
+`channel` selects the channel the message is delivered through.
 
 | Value      | Channel  |
 |------------|----------|
@@ -125,7 +132,7 @@ channel.
 The list is open: a server MAY support additional values (for example
 `telegram` or `push`), and is not required to support every value above. Values
 MUST be lowercase. A server MUST reject a value it does not support with
-`unsupported_format`.
+`unsupported_channel`.
 
 The values a server actually supports are listed by
 [`GET /channels`](#81-get-channels).
@@ -151,10 +158,88 @@ The two fields are mutually exclusive, and one of them is always required:
 A field set to `null` or to an empty string counts as absent. A server MUST NOT
 pick one of the two fields and silently ignore the other.
 
-### 4.4 Unknown fields
+### 4.4 `subject`
 
-A server MUST ignore fields it does not recognize. This lets future versions of
-this standard add optional fields without breaking existing servers.
+`subject` is the subject line of an email. It exists only for text messages on
+the `email` channel:
+
+| `channel` | Content    | `subject` |
+|-----------|------------|-----------|
+| `email`   | `text`     | Required and non-empty. |
+| `email`   | `template` | MUST be absent: the subject is part of the template. |
+| any other | any        | MUST be absent. |
+
+- A request that breaks this table MUST be rejected with `invalid_request`.
+- `subject` MAY contain placeholders; they follow the rules in
+  [Variables](#5-variables).
+- `text` on the `email` channel is the plain-text body of the email. An email
+  with HTML content is sent with a template.
+
+### 4.5 `language`
+
+Some channels register the same template name once per language (WhatsApp
+approved templates are the common case). `language` selects which one to send.
+
+- `language` is the language code exactly as listed in
+  [`GET /templates`](#82-get-templates) (for example `"pt_BR"` or `"en"`).
+- When the template exists in a single language, `language` MAY be omitted.
+- When the template exists in more than one language and `language` is absent,
+  the server MUST reject the request with `invalid_request`. It MUST NOT pick a
+  language on its own.
+- A `language` the template is not registered in MUST be rejected with
+  `template_not_found`.
+- `language` MUST be absent when the request carries `text`; otherwise the
+  request is rejected with `invalid_request`.
+
+### 4.6 `idempotency_key`
+
+`POST /send` has a side effect that cannot be undone, and a client does not
+always learn the outcome: the connection can drop before the response arrives,
+or the server can answer `provider_timeout`. `idempotency_key` lets the client
+send the same request again without the risk of delivering the message twice.
+
+- `idempotency_key` is a string of 1 to 255 characters chosen by the client,
+  unique per message (a UUID is a good choice).
+- Keys are scoped to the caller: the same key used with two different tokens
+  identifies two different messages.
+- A server MUST support `idempotency_key` and MUST remember each recorded key
+  for at least 24 hours.
+
+A key is **recorded** from the moment the server starts the send, and stays
+recorded if the request ends in `200` or in `provider_timeout`. A request that
+ends in any other error did not send anything and leaves the key unrecorded, so
+the client can correct the request and reuse the key.
+
+When a request arrives with a recorded key, the server MUST NOT attempt a new
+send. It answers as follows:
+
+| State of the original request | Answer to the repeated request |
+|-------------------------------|--------------------------------|
+| Ended in `200`                | The same `200` body, with the same `id`. |
+| Ended in `provider_timeout`   | The same `provider_timeout` error. |
+| Still in progress             | `409` with `request_in_progress`. |
+
+A request that reuses a recorded key with a different body MUST be rejected with
+`409` and `idempotency_conflict`.
+
+After `provider_timeout` the outcome stays unknown, and repeating the key never
+sends again. A client that prefers a possible duplicate over a possible loss
+sends the message again with a **new** key.
+
+A request without `idempotency_key` is always treated as a new message.
+
+### 4.7 Unknown fields
+
+A server MUST reject a request that contains a field it does not recognize, or
+a field that does not apply to the request (see [4.4](#44-subject) and
+[4.5](#45-language)), with `invalid_request`. The error message SHOULD name the
+field.
+
+`POST /send` cannot be undone, so a server never guesses: a field it would have
+to ignore could change who receives the message, when, or from whom. A client
+that wants to use a field added by a later version of this standard first checks
+the version the server implements (see
+[Versioning](#10-versioning-and-extensibility)).
 
 ## 5. Variables
 
@@ -173,6 +258,10 @@ A placeholder is a key wrapped in double curly braces, with no whitespace:
 - Keys are case-sensitive.
 - Text that does not match this syntax (for example `{{ 1 }}` or `{1}`) is not a
   placeholder and is sent unchanged.
+- To send a literal `{{`, write `\{{`. The server removes the backslash and does
+  not treat what follows as a placeholder: `\{{name}}` is delivered as
+  `{{name}}`. (Inside a JSON string the backslash is itself escaped:
+  `"\\{{name}}"`.)
 
 ### 5.2 `vars`
 
@@ -191,6 +280,9 @@ A placeholder is a key wrapped in double curly braces, with no whitespace:
 
 ### 5.3 Substitution rules
 
+These rules apply to `text`, to `subject`, and to templates rendered by the
+server.
+
 - Each placeholder is replaced by the value of the matching key in `vars`.
 - Substitution is literal and done in a single pass: a value that itself
   contains `{{...}}` is **not** expanded again.
@@ -200,17 +292,38 @@ A placeholder is a key wrapped in double curly braces, with no whitespace:
   unresolved placeholder.
 - Keys in `vars` that are not used by the content MUST be ignored.
 
+### 5.4 Templates with several components
+
+On some channels a template is more than one block of text. A WhatsApp approved
+template, for example, has a header, a body, and buttons, and each component
+numbers its own parameters from `{{1}}`. `vars` stays a single flat map, so the
+server MUST give every parameter of a template a key that is unique within that
+template:
+
+- Parameters of the body keep their own keys (`1`, `2`, `name`).
+- Parameters of any other component are prefixed with the component name and an
+  underscore: `header_1`, `button_1`, `footer_1`. When a template has several
+  buttons with parameters, the prefix carries the position of the button:
+  `button1_1`, `button2_1`.
+- A media parameter (an image, document, or video in the header) is a key like
+  any other, named after the component and the kind of media (`header_image`,
+  `header_document`, `header_video`); its value is the HTTPS URL of the media.
+
+The keys a template expects are listed in `templates[].vars` by
+[`GET /templates`](#82-get-templates). The server translates them back to the
+shape the provider expects when it forwards the message.
+
 ## 6. Message types
 
 ### 6.1 Text message
 
 The content is sent inline in `text`. The server resolves the placeholders and
-delivers the result through the channel given in `format`.
+delivers the result through the channel given in `channel`.
 
 ```json
 {
-    "to": "11983331701",
-    "format": "sms",
+    "to": "+5511983331701",
+    "channel": "sms",
     "text": "Hello {{1}} please confirm the code {{2}} on the platform",
     "vars": {
         "1": "Mateus",
@@ -225,17 +338,26 @@ Delivered message:
 Hello Mateus please confirm the code 12345 on the platform
 ```
 
+A channel can restrict when a text message is allowed. WhatsApp, for example,
+accepts free text only inside the 24-hour window that opens when the recipient
+last wrote to the sender; outside it, only an approved template can be sent. A
+text message the channel does not allow at that moment is rejected with
+`provider_rejected` (see [Errors](#72-errors)). A server that knows the
+restriction beforehand SHOULD reject the request without calling the provider.
+
 ### 6.2 Template message
 
 The content is identified by name in `template`. The template MUST already be
-registered for the channel given in `format`; the same name MAY exist
-independently on different channels.
+registered for the channel given in `channel`; the same name MAY exist
+independently on different channels, and in several languages on the same
+channel (see [4.5](#45-language)).
 
 ```json
 {
-    "to": "11983331701",
-    "format": "whatsapp",
+    "to": "+5511983331701",
+    "channel": "whatsapp",
     "template": "confirm-number",
+    "language": "pt_BR",
     "vars": {
         "1": "Mateus",
         "2": "12345"
@@ -247,8 +369,9 @@ independently on different channels.
   rules in [Variables](#5-variables).
 - When the template is rendered by the channel provider (as with WhatsApp
   approved templates), the server forwards `vars` to the provider instead of
-  rendering the text itself.
-- A template name that does not exist for the given `format` MUST be rejected
+  rendering the text itself. The server MUST still reject a request that lacks
+  one of the keys listed for the template with `missing_variable`.
+- A template name that does not exist for the given `channel` MUST be rejected
   with `template_not_found`.
 - The templates a caller can use are listed by
   [`GET /templates`](#82-get-templates).
@@ -307,26 +430,52 @@ and this body:
 | `error.code`    | string | Stable, machine-readable code. Clients SHOULD branch on this field. |
 | `error.message` | string | Human-readable explanation. Its wording is not stable and MUST NOT be parsed. |
 
-| HTTP status | `error.code`         | When |
-|-------------|----------------------|------|
-| `400`       | `invalid_json`       | The body is not valid JSON or is not a JSON object. |
-| `400`       | `invalid_request`    | A required field is missing or has the wrong type, or `text` and `template` are both present or both absent. |
-| `401`       | `unauthorized`       | The bearer token is missing, malformed, or invalid. |
-| `404`       | `template_not_found` | `template` does not exist for the given `format`. |
-| `422`       | `unsupported_format` | The server does not support the given `format`. |
-| `422`       | `invalid_recipient`  | `to` is not a valid address for the given `format`. |
-| `422`       | `missing_variable`   | The content has a placeholder with no matching key in `vars`. |
-| `429`       | `rate_limited`       | The caller exceeded the server's rate limit. |
-| `502`       | `provider_error`     | The channel provider refused or failed the request. The message was not sent. |
-| `504`       | `provider_timeout`   | The channel provider did not answer in time. The outcome is unknown. |
+| HTTP status | `error.code`           | When | Message sent? |
+|-------------|------------------------|------|---------------|
+| `400`       | `invalid_json`         | The body is not valid JSON or is not a JSON object. | No |
+| `400`       | `invalid_request`      | A required field is missing or has the wrong type, a field is unknown or does not apply to the request, or `text` and `template` are both present or both absent. | No |
+| `401`       | `unauthorized`         | The bearer token is missing, malformed, or invalid. | No |
+| `409`       | `request_in_progress`  | A request with the same `idempotency_key` is still being processed. | See the original request |
+| `409`       | `idempotency_conflict` | The `idempotency_key` was already used with a different body. | No |
+| `422`       | `unsupported_channel`  | The server does not support the given `channel`. | No |
+| `422`       | `invalid_recipient`    | `to` is not a valid address for the given `channel`. | No |
+| `422`       | `template_not_found`   | `template` does not exist for the given `channel` and `language`. | No |
+| `422`       | `missing_variable`     | The content has a placeholder with no matching key in `vars`. | No |
+| `422`       | `provider_rejected`    | The channel provider refused this message and would refuse it again: the recipient cannot be reached on the channel, the channel does not allow this content now (see [6.1](#61-text-message)), the template is paused, and similar cases. | No |
+| `429`       | `rate_limited`         | The caller exceeded the server's rate limit. | No |
+| `500`       | `internal_error`       | The server failed before handing the message to the provider. | No |
+| `502`       | `provider_error`       | The channel provider failed for a reason that is not about this message: it is unavailable, overloaded, or answered with an error of its own. | No |
+| `504`       | `provider_timeout`     | The channel provider did not answer in time. | Unknown |
+
+A server MUST tell a refusal apart from a failure: `provider_rejected` when
+sending the same request again cannot work, `provider_error` when it can. A
+server that cannot classify a provider answer MUST use `provider_error`.
+
+A server MAY define additional error codes, and MUST give each one a status of
+the right class (see [7.3](#73-retrying)).
+
+### 7.3 Retrying
+
+The status class tells a client whether sending the same request again can
+help:
+
+- **`4xx`** — the request itself is the problem. The client MUST NOT send it
+  again unchanged. The exceptions are `429`, which the client retries after
+  waiting, and `request_in_progress`, which the client retries to learn the
+  outcome of the original request.
+- **`5xx`** — the request was fine and something failed on the way. The client
+  MAY send it again.
 
 An error means the message was **not** sent, with one exception:
 `provider_timeout`. In that case the server cannot tell whether the provider
-sent the message, so sending the same request again may deliver it twice.
+sent the message, so a new send may deliver it twice. The same doubt exists when
+the client gets no response at all.
 
-A server MAY define additional error codes. Clients MUST treat an unknown code
-according to its HTTP status class (`4xx`: do not retry unchanged; `5xx`: may
-retry).
+A client that may send a request more than once SHOULD set an
+[`idempotency_key`](#46-idempotency_key). With it, sending again is always safe:
+the server never delivers the same key twice.
+
+Clients MUST treat an unknown `error.code` according to its HTTP status class.
 
 ## 8. Discovery
 
@@ -335,15 +484,20 @@ Two read-only endpoints let a client find out what it can send before calling
 `200 OK` with a JSON object.
 
 - The results are scoped to the token: they list what **this caller** can use.
-- The lists are complete. This version has no pagination: the server MUST return every
-  item in a single response.
-- The lists MUST agree with `POST /send`: anything listed MUST be accepted
-  there, and anything not listed MUST be rejected there with
-  `unsupported_format` or `template_not_found`.
+- The lists are complete. This version has no pagination: the server MUST return
+  every item in a single response.
+- The lists MUST agree with the server's own validation in `POST /send`: a
+  listed channel MUST NOT be rejected there with `unsupported_channel`, a listed
+  template MUST NOT be rejected with `template_not_found`, and anything not
+  listed MUST be rejected with one of those two codes.
+- Being listed is not a promise that every send succeeds. The channel provider
+  can still refuse a particular message (see `provider_rejected` in
+  [7.2](#72-errors)).
 
 ### 8.1 `GET /channels`
 
-Lists the channels available to the caller.
+Lists the channels available to the caller and the version of this standard the
+server implements.
 
 ```
 GET /channels
@@ -353,28 +507,30 @@ Response, `200 OK`:
 
 ```json
 {
+    "version": "0.1.0",
     "channels": [
         {
-            "format": "sms",
+            "channel": "sms",
             "name": "SMS"
         },
         {
-            "format": "whatsapp",
+            "channel": "whatsapp",
             "name": "WhatsApp"
         },
         {
-            "format": "email",
+            "channel": "email",
             "name": "Email"
         }
     ]
 }
 ```
 
-| Field               | Type   | Description |
-|---------------------|--------|-------------|
-| `channels`          | array  | One object per available channel. Empty when the caller has none. |
-| `channels[].format` | string | The exact value to send in the `format` field of `POST /send`. |
-| `channels[].name`   | string | Human-readable name of the channel, for display only. |
+| Field                | Type   | Description |
+|----------------------|--------|-------------|
+| `version`            | string | The version of this standard the server implements, without the leading `v` (see [Versioning](#10-versioning-and-extensibility)). |
+| `channels`           | array  | One object per available channel. Empty when the caller has none. |
+| `channels[].channel` | string | The exact value to send in the `channel` field of `POST /send`. |
+| `channels[].name`    | string | Human-readable name of the channel, for display only. |
 
 ### 8.2 `GET /templates`
 
@@ -382,12 +538,12 @@ Lists the templates available to the caller.
 
 ```
 GET /templates
-GET /templates?format=whatsapp
+GET /templates?channel=whatsapp
 ```
 
 | Query parameter | Required | Description |
 |-----------------|----------|-------------|
-| `format`        | no       | Return only the templates registered for this channel. Without it, templates of every channel are returned. |
+| `channel`       | no       | Return only the templates registered for this channel. Without it, templates of every channel are returned. |
 
 Response, `200 OK`:
 
@@ -396,19 +552,21 @@ Response, `200 OK`:
     "templates": [
         {
             "name": "confirm-number",
-            "format": "whatsapp",
+            "channel": "whatsapp",
+            "language": "pt_BR",
             "text": "Hello {{1}} please confirm the code {{2}} on the platform",
             "vars": ["1", "2"]
         },
         {
             "name": "confirm-number",
-            "format": "email",
+            "channel": "email",
+            "subject": "Your confirmation code",
             "text": "Hello {{1}}, your confirmation code is {{2}}",
             "vars": ["1", "2"]
         },
         {
             "name": "welcome",
-            "format": "sms",
+            "channel": "sms",
             "text": "Welcome to the platform, {{name}}!",
             "vars": ["name"]
         }
@@ -416,20 +574,22 @@ Response, `200 OK`:
 }
 ```
 
-| Field                | Type             | Description |
-|----------------------|------------------|-------------|
-| `templates`          | array            | One object per available template. Empty when there is none. |
-| `templates[].name`   | string           | The exact value to send in the `template` field of `POST /send`. |
-| `templates[].format` | string           | The channel the template is registered for. |
-| `templates[].vars`   | array of strings | The placeholder keys the template uses. Every one of them MUST be supplied in `vars` when sending. Empty when the template has no placeholders. |
-| `templates[].text`   | string           | The template content, with its placeholders unresolved. Optional: a server MAY omit it when the content is not available to it. |
+| Field                  | Type             | Description |
+|------------------------|------------------|-------------|
+| `templates`            | array            | One object per available template. Empty when there is none. |
+| `templates[].name`     | string           | The exact value to send in the `template` field of `POST /send`. |
+| `templates[].channel`  | string           | The channel the template is registered for. |
+| `templates[].language` | string           | The exact value to send in the `language` field of `POST /send`. Present when the channel registers templates per language; absent otherwise. |
+| `templates[].vars`     | array of strings | The keys the template expects, for all of its components (see [5.4](#54-templates-with-several-components)). Every one of them MUST be supplied in `vars` when sending. Empty when the template has no placeholders. |
+| `templates[].subject`  | string           | The subject line of an `email` template, with its placeholders unresolved. Optional. |
+| `templates[].text`     | string           | The template content, with its placeholders unresolved. Optional: a server MAY omit it when the content is not available to it. |
 
-- A template is identified by the pair (`format`, `name`). The same `name` on two
-  channels appears as two separate entries.
-- A `format` filter that matches no template returns an empty `templates` array,
-  not an error.
-- A `format` filter with a value the server does not support MUST be rejected
-  with `unsupported_format`.
+- A template is identified by (`channel`, `name`, `language`). The same `name`
+  on two channels, or in two languages, appears as separate entries.
+- A `channel` filter that matches no template returns an empty `templates`
+  array, not an error.
+- A `channel` filter with a value the server does not support MUST be rejected
+  with `unsupported_channel`.
 
 ## 9. Examples
 
@@ -440,13 +600,14 @@ curl -X POST https://api.example.com/send \
   -H "Authorization: Bearer $OMNI_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
-    "to": "11983331701",
-    "format": "sms",
+    "to": "+5511983331701",
+    "channel": "sms",
     "text": "Hello {{1}} please confirm the code {{2}} on the platform",
     "vars": {
         "1": "Mateus",
         "2": "12345"
-    }
+    },
+    "idempotency_key": "7f1c2d9e-4b7a-4a51-9d0e-3c5b8a6f2e10"
 }'
 ```
 
@@ -459,6 +620,9 @@ Response, `200 OK`:
 }
 ```
 
+Sending the exact same request again returns the same response and does not
+send a second SMS.
+
 ### 9.2 Template message over WhatsApp
 
 ```bash
@@ -466,9 +630,10 @@ curl -X POST https://api.example.com/send \
   -H "Authorization: Bearer $OMNI_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
-    "to": "11983331701",
-    "format": "whatsapp",
+    "to": "+5511983331701",
+    "channel": "whatsapp",
     "template": "confirm-number",
+    "language": "pt_BR",
     "vars": {
         "1": "Mateus",
         "2": "12345"
@@ -478,7 +643,9 @@ curl -X POST https://api.example.com/send \
 
 ### 9.3 Template message over email
 
-Only `to` and `format` change; the rest of the body is the same as in 9.2.
+The subject and the body come from the template. Compared with 9.2, only `to`
+and `channel` change, and `language` is dropped because this template exists in
+a single language.
 
 ```bash
 curl -X POST https://api.example.com/send \
@@ -486,7 +653,7 @@ curl -X POST https://api.example.com/send \
   -H "Content-Type: application/json" \
   -d '{
     "to": "mateus@example.com",
-    "format": "email",
+    "channel": "email",
     "template": "confirm-number",
     "vars": {
         "1": "Mateus",
@@ -495,14 +662,34 @@ curl -X POST https://api.example.com/send \
 }'
 ```
 
-### 9.4 Rejected request
+### 9.4 Text message over email
+
+A text message on the `email` channel carries its own `subject`.
+
+```bash
+curl -X POST https://api.example.com/send \
+  -H "Authorization: Bearer $OMNI_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "to": "mateus@example.com",
+    "channel": "email",
+    "subject": "Your confirmation code",
+    "text": "Hello {{1}}, your confirmation code is {{2}}",
+    "vars": {
+        "1": "Mateus",
+        "2": "12345"
+    }
+}'
+```
+
+### 9.5 Rejected request
 
 Request with a placeholder that has no value:
 
 ```json
 {
-    "to": "11983331701",
-    "format": "sms",
+    "to": "+5511983331701",
+    "channel": "sms",
     "text": "Hello {{1}} please confirm the code {{2}} on the platform",
     "vars": {
         "1": "Mateus"
@@ -521,7 +708,30 @@ Response, `422 Unprocessable Content`:
 }
 ```
 
-### 9.5 Listing channels and templates
+### 9.6 Message refused by the provider
+
+Free text over WhatsApp to a recipient who has not written in the last 24 hours:
+
+```json
+{
+    "to": "+5511983331701",
+    "channel": "whatsapp",
+    "text": "Hello Mateus, your order has shipped"
+}
+```
+
+Response, `422 Unprocessable Content`:
+
+```json
+{
+    "error": {
+        "code": "provider_rejected",
+        "message": "WhatsApp only accepts a template outside the 24-hour window"
+    }
+}
+```
+
+### 9.7 Listing channels and templates
 
 ```bash
 curl https://api.example.com/channels \
@@ -529,17 +739,49 @@ curl https://api.example.com/channels \
 ```
 
 ```bash
-curl "https://api.example.com/templates?format=whatsapp" \
+curl "https://api.example.com/templates?channel=whatsapp" \
   -H "Authorization: Bearer $OMNI_TOKEN"
 ```
 
 ## 10. Versioning and extensibility
 
-- **New channels** are added as new values of `format` and show up in
+This standard is versioned as `MAJOR.MINOR.PATCH`. A server reports the version
+it implements in the `version` field of [`GET /channels`](#81-get-channels).
+
+- **New channels** are added as new values of `channel` and show up in
   `GET /channels`. No new endpoint or header is introduced.
 - **New optional fields** MAY be added to the request or response in a later
-  version. Servers ignore unknown request fields
-  ([4.4](#44-unknown-fields)); clients MUST ignore unknown response fields.
-- **Incompatible changes** — removing a field, changing a field's type or
-  meaning, or changing the placeholder syntax — require a new major version of
-  this standard.
+  version. Clients MUST ignore unknown response fields. Servers reject unknown
+  request fields ([4.7](#47-unknown-fields)), so a client uses a new request
+  field only with a server whose `version` defines it.
+- **Incompatible changes** — removing or renaming a field, changing a field's
+  type or meaning, or changing the placeholder syntax — require a new major
+  version of this standard. While the major version is `0` the standard is
+  still a draft, and a new minor version MAY be incompatible with the previous
+  one.
+
+## 11. Changes from v0.0.1
+
+v0.1.0 is not compatible with v0.0.1.
+
+- The `format` field is renamed to `channel`, in the body of `POST /send`, in
+  the query string of `GET /templates`, and in both discovery responses.
+  `unsupported_format` becomes `unsupported_channel`.
+- Phone numbers MUST be in E.164 form with the leading `+`. National numbers and
+  server-side default country codes are no longer allowed.
+- New `subject` field, required for text messages on the `email` channel.
+- New `language` field, for templates registered in more than one language.
+- New `idempotency_key` field, with the `request_in_progress` and
+  `idempotency_conflict` errors.
+- Templates with several components expose all their parameters as one flat set
+  of keys ([5.4](#54-templates-with-several-components)).
+- Unknown request fields are rejected with `invalid_request` instead of being
+  ignored.
+- `provider_error` is split in two: `provider_rejected` (`422`, do not retry)
+  and `provider_error` (`502`, may retry). New `internal_error` (`500`).
+- `template_not_found` moves from `404` to `422`.
+- Discovery lists must agree with the server's own validation, without
+  promising that the provider accepts every send.
+- `GET /channels` reports the `version` the server implements.
+- HTTPS is required.
+- A literal `{{` can be sent as `\{{`.
