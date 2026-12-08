@@ -13,6 +13,8 @@ this document are to be interpreted as described in
 - Two read-only endpoints to discover what can be sent: `GET /channels` and
   `GET /templates`.
 - One header with meaning: `Authorization: Bearer <token>`.
+- One direct answer: the response to `POST /send` says whether the message was
+  sent or what went wrong. There is no queue and no status to check later.
 - One JSON body that describes the recipient, the channel, and the content.
 - Any kind of recipient: a phone number, an email address, or whatever else the
   channel uses.
@@ -257,22 +259,34 @@ Every response body is a JSON object.
 
 ### 7.1 Success
 
-A server that accepts a message MUST answer `POST /send` with `202 Accepted`:
+`POST /send` is synchronous. The server sends the message while the request is
+open and answers only when it knows the outcome. A message that was sent is
+answered with `200 OK`:
 
 ```json
 {
     "id": "msg_01HZX3K9Q2",
-    "status": "queued"
+    "status": "sent"
 }
 ```
 
 | Field    | Type   | Description |
 |----------|--------|-------------|
 | `id`     | string | Unique identifier of the message, assigned by the server. |
-| `status` | string | `"queued"`: the message was accepted and will be delivered asynchronously. |
+| `status` | string | Always `"sent"`: the message was handed to the channel and the channel provider accepted it. |
 
-`202` means the request is valid and was accepted for delivery. It does not
-guarantee that the message reached the recipient.
+Every request ends in exactly one of two outcomes: `200` (the message was sent)
+or an error (see [7.2](#72-errors)). There is no intermediate state.
+
+- The server MUST attempt the send before answering, and MUST NOT answer `200`
+  unless the channel provider accepted the message.
+- The server MUST NOT queue the message, store it to send later, or retry it in
+  the background after answering. Whether to send again after an error is the
+  client's decision.
+
+`sent` means the channel provider took the message. It does not mean the
+recipient received or read it: delivery and read receipts are outside the scope
+of v1.
 
 ### 7.2 Errors
 
@@ -303,7 +317,12 @@ and this body:
 | `422`       | `invalid_recipient`  | `to` is not a valid address for the given `format`. |
 | `422`       | `missing_variable`   | The content has a placeholder with no matching key in `vars`. |
 | `429`       | `rate_limited`       | The caller exceeded the server's rate limit. |
-| `502`       | `provider_error`     | The channel provider refused or failed the request. |
+| `502`       | `provider_error`     | The channel provider refused or failed the request. The message was not sent. |
+| `504`       | `provider_timeout`   | The channel provider did not answer in time. The outcome is unknown. |
+
+An error means the message was **not** sent, with one exception:
+`provider_timeout`. In that case the server cannot tell whether the provider
+sent the message, so sending the same request again may deliver it twice.
 
 A server MAY define additional error codes. Clients MUST treat an unknown code
 according to its HTTP status class (`4xx`: do not retry unchanged; `5xx`: may
@@ -429,6 +448,15 @@ curl -X POST https://api.example.com/send \
         "2": "12345"
     }
 }'
+```
+
+Response, `200 OK`:
+
+```json
+{
+    "id": "msg_01HZX3K9Q2",
+    "status": "sent"
+}
 ```
 
 ### 9.2 Template message over WhatsApp
