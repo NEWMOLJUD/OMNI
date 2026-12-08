@@ -1,4 +1,4 @@
-# OMNI Send Standard — v1 (draft)
+# OMNI Send Standard — v0.0.1
 
 A unified standard for sending messages over any channel (SMS, WhatsApp, email,
 and others) through a single HTTP endpoint and a single JSON body.
@@ -286,7 +286,7 @@ or an error (see [7.2](#72-errors)). There is no intermediate state.
 
 `sent` means the channel provider took the message. It does not mean the
 recipient received or read it: delivery and read receipts are outside the scope
-of v1.
+of this version.
 
 ### 7.2 Errors
 
@@ -335,7 +335,7 @@ Two read-only endpoints let a client find out what it can send before calling
 `200 OK` with a JSON object.
 
 - The results are scoped to the token: they list what **this caller** can use.
-- The lists are complete. v1 has no pagination: the server MUST return every
+- The lists are complete. This version has no pagination: the server MUST return every
   item in a single response.
 - The lists MUST agree with `POST /send`: anything listed MUST be accepted
   there, and anything not listed MUST be rejected there with
@@ -538,7 +538,7 @@ curl "https://api.example.com/templates?format=whatsapp" \
 - **New channels** are added as new values of `format` and show up in
   `GET /channels`. No new endpoint or header is introduced.
 - **New optional fields** MAY be added to the request or response in a later
-  revision of v1. Servers ignore unknown request fields
+  version. Servers ignore unknown request fields
   ([4.4](#44-unknown-fields)); clients MUST ignore unknown response fields.
 - **Incompatible changes** — removing a field, changing a field's type or
   meaning, or changing the placeholder syntax — require a new major version of
