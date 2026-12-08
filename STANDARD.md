@@ -57,9 +57,12 @@ The body MUST be a single JSON object encoded in UTF-8.
 |------------|--------|-------------------|-------------|
 | `to`       | string | yes               | Recipient address. Its shape depends on the channel: a phone number, an email address, or any other identifier the channel uses. |
 | `format`   | string | yes               | Delivery channel, in lowercase (for example `"sms"`, `"whatsapp"`, `"email"`). |
-| `text`     | string | one of the two    | Literal message content. May contain placeholders. |
-| `template` | string | one of the two    | Name of a template previously registered for the channel. |
+| `text`     | string | exactly one of `text` / `template` | Literal message content. May contain placeholders. |
+| `template` | string | exactly one of `text` / `template` | Name of a template previously registered for the channel. |
 | `vars`     | object | no                | Values for the placeholders: a map of string keys to string values. |
+
+Every request carries either a `text` or a `template`: always one of them, never
+both, never neither (see [4.3](#43-text-and-template)).
 
 ### 4.1 `to`
 
@@ -124,8 +127,17 @@ A request MUST contain **exactly one** of `text` and `template`:
 - `template` — the message content comes from a template stored on the server or
   on the channel provider (see [Template message](#62-template-message)).
 
-A request with both fields, or with neither, MUST be rejected with
-`invalid_request`.
+The two fields are mutually exclusive, and one of them is always required:
+
+| `text`  | `template` | Result |
+|---------|------------|--------|
+| present | absent     | Valid: text message. |
+| absent  | present    | Valid: template message. |
+| present | present    | Rejected with `invalid_request`. |
+| absent  | absent     | Rejected with `invalid_request`. |
+
+A field set to `null` or to an empty string counts as absent. A server MUST NOT
+pick one of the two fields and silently ignore the other.
 
 ### 4.4 Unknown fields
 
